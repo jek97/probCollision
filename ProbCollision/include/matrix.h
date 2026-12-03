@@ -9,6 +9,7 @@
 #include <iostream>
 #include <assert.h>
 #include <limits>
+#include <stdexcept>
 
 template <size_t _numRows, size_t _numColumns = 1> class Matrix {
 
@@ -945,8 +946,9 @@ inline void checkNaN(const Matrix<_numRows, _numColumns>& q)
 	for(size_t i = 0; i < q.numRows(); ++i) {
 		for(size_t j = 0; j < q.numColumns(); ++j) {
 			if (q(i,j) != q(i,j)) {
-				std::cerr << "NaN values encountered! " << q << std::endl;
-				std::exit(-1);
+				// The original printed the matrix and called exit(); throwing lets the drivers
+				// skip a failing plan (e.g. in `stats`) instead of aborting the whole run.
+				throw std::runtime_error("NaN values encountered");
 			}
 		}
 	}

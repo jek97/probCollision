@@ -52,6 +52,8 @@ Commands (both programs, `--help` lists all options):
 | `stats` | all estimators on every plan in a file, mean errors and timings | `results.txt` |
 | `rrt` | generate random nominal plans | plan file |
 
+2D only: `--dt T` sets the time step (default 0.2).
+
 `results.txt` keeps the column order of the original files:
 2D `truncate sampling lqgmp boole`, 3D `sampling truncate lqgmp boole`.
 
@@ -66,21 +68,44 @@ Commands (both programs, `--help` lists all options):
   float distances for exact equality; it now checks bounds and uses a 1e-9 tolerance.
 * Small C++ standard fixes in `matrix.h` and `bsp2D.cpp`. Unused, Callisto-only helpers were removed.
   The Visual Studio project files are kept for reference but no longer maintained.
+* `checkNaN` throws instead of calling `exit()`, so `stats` can skip a failing plan.
 
 The algorithms themselves are unchanged in the port commit.
 
-## Validation against the original
+## Validation against the paper
 
-| Plan | Quantity | Original | This port |
-|---|---|---|---|
-| car, `carPath1.txt` | truncation estimate | 0.6887 (`LQGMP/mcplot.m`) | 0.688737 |
-| | Monte Carlo | 0.6725 (paper), 0.671 (`mc-car.txt`) | 0.6719 (10⁵ samples) |
-| needle, `needleTest.txt` | truncation estimate | 0.545 (paper, `LQGMP3D/mcplot.m`) | 0.544274 |
-| | Monte Carlo | 0.524 (paper), 0.489 (`mc-needle.txt`) | 0.4885 (10⁵ samples) |
+| Plan | Paper | Quantity | Paper / original files | This port |
+|---|---|---|---|---|
+| car `carPath1.txt` | Fig. 3a | truncation estimate | 68.9 % (0.6887 in `mcplot.m`) | **0.688737** |
+| | | Monte Carlo | 67.3 % (0.6725), 0.671 in `mc-car.txt` | 0.6711 (10⁶ samples) |
+| car `carPath6.txt`, `--dt 0.3` | Fig. 3d | truncation estimate | 44.8 % | **0.447808** |
+| | | Monte Carlo | 42.3 % | 0.4186 (10⁶ samples) |
+| needle `needleTest.txt` | Fig. 4a | truncation estimate | 54.5 % | **0.544274** |
+| | | Monte Carlo | 52.4 % (paper), 0.489 in `mc-needle.txt` | 0.4885 (10⁵ samples) |
 
-The deterministic estimates match the original to the printed precision, and the Monte Carlo
-estimates match the authors' saved Monte Carlo runs. Note that the needle ground truth reported in
-the paper (52.4 %) is not reproduced by the original code or by its saved output (48.9 %).
+```bash
+cd ProbCollision/LQGMP   && ../build/lqgmp2d test --samples 1000000
+                            ../build/lqgmp2d test --path carPath6.txt --dt 0.3 --samples 1000000
+cd ../LQGMP3D            && ../build/lqgmp3d test --samples 100000
+```
+
+* All three analytical estimates reported in the paper are reproduced.
+* The car Monte Carlo values are within 0.2–0.5 percentage points of the paper. The small remaining
+  gap is probably due to the collision checks: Callisto (float, 3D boxes) is replaced by an exact 2D
+  segment–polygon test.
+* The needle Monte Carlo value in the paper (52.4 %) is not reproduced: the original code, and the
+  authors' own saved runs in `LQGMP3D/mc-needle.txt`, give 48.9 %, which is what the port gives.
+* The plan for the paper's second needle example (Fig. 4d, 43.9 % / 42.2 %) is not in the repository.
+
+## Known behaviour of the original code (kept as is)
+
+* **NaN on some needle plans.** On 2 of the 21 plans in `LQGMP3D/needlePathX.txt` the truncation makes
+  the position covariance indefinite: the per-constraint variance reductions are summed, and
+  overlapping constraints can remove more variance than exists. The original then stopped with
+  "NaN values encountered!". The port reports the same error for `test`; `stats` writes
+  `nan nan nan nan` for that plan, continues, and leaves it out of the averages.
+* **Time step per plan.** `carPath6.txt` was generated with `dt = 0.3` (the original required editing
+  `car2D.h`); pass `--dt 0.3`.
 
 ## Ubuntu note (3D plots)
 

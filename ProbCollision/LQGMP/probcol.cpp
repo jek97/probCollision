@@ -558,35 +558,47 @@ void generateStats(const std::string& file, int numPaths, int samples, const std
 
 	double ttruncate = 0, tsampling = 0, tlqgmp = 0, tboole = 0;
 	double etrunc = 0, elqgmp = 0, eboole = 0;
+	int failed = 0;
 
 	for(size_t p = 0; p < paths.size(); ++p)
 	{
 		const std::vector<PathNode>& path = paths[p];
-		double pctruncate = 0.0, pcsampling = 0.0, pclqgmp = 0.0, pcboole = 0.0;
-		Timer t;
+		std::ostringstream row;
+		try {
+			double pctruncate = 0.0, pcsampling = 0.0, pclqgmp = 0.0, pcboole = 0.0;
+			Timer t;
 
-		t.start(); pctruncate = computeLQGMPTruncate(path, false); t.stop(); ttruncate += t.interval_mS();
-		results << pctruncate << " ";
+			t.start(); pctruncate = computeLQGMPTruncate(path, false); t.stop(); ttruncate += t.interval_mS();
+			row << pctruncate << " ";
 
-		t.start(); pcsampling = computePSSampling(path, samples, false); t.stop(); tsampling += t.interval_mS();
-		results << pcsampling << " ";
+			t.start(); pcsampling = computePSSampling(path, samples, false); t.stop(); tsampling += t.interval_mS();
+			row << pcsampling << " ";
 
-		t.start(); computeQuality(path, false, true, false, pclqgmp, pcboole); t.stop(); tlqgmp += t.interval_mS();
-		results << pclqgmp << " ";
+			t.start(); computeQuality(path, false, true, false, pclqgmp, pcboole); t.stop(); tlqgmp += t.interval_mS();
+			row << pclqgmp << " ";
 
-		t.start(); computeQuality(path, false, false, true, pclqgmp, pcboole); t.stop(); tboole += t.interval_mS();
-		results << pcboole << std::endl;
+			t.start(); computeQuality(path, false, false, true, pclqgmp, pcboole); t.stop(); tboole += t.interval_mS();
+			row << pcboole;
+			results << row.str() << std::endl;
 
-		etrunc += fabs(pctruncate - pcsampling);
-		elqgmp += fabs(pclqgmp - pcsampling);
-		eboole += fabs(pcboole - pcsampling);
+			etrunc += fabs(pctruncate - pcsampling);
+			elqgmp += fabs(pclqgmp - pcsampling);
+			eboole += fabs(pcboole - pcsampling);
 
+		} catch (const std::runtime_error& e) {
+			// numerical failure in this plan (see README): record it and continue
+			results << "nan nan nan nan" << std::endl;
+			++failed;
+			std::cout << p << "(" << e.what() << ") " << std::flush;
+			continue;
+		}
 		std::cout << p << " " << std::flush;
 	}
 	std::cout << std::endl;
 
-	int np = (int)paths.size();
-	if (np == 0) return;
+	int np = (int)paths.size() - failed;
+	if (failed) std::cout << failed << " plan(s) failed with NaN and are excluded from the averages" << std::endl;
+	if (np <= 0) return;
 	std::cout << std::setprecision(4);
 	std::cout << "Plans: " << np << "  (results in " << outFile << ")" << std::endl;
 	std::cout << "Mean |error| vs Monte Carlo:  truncation " << etrunc/np << "  LQG-MP " << elqgmp/np << "  Boole " << eboole/np << std::endl;
@@ -632,6 +644,7 @@ static void usage() {
 		"  --results FILE    output of stats/mc                  (default results.txt / mc-car.txt)\n"
 		"  --random-start    rrt: random start positions\n"
 		"  --env 1|2         environment                         (default 1)\n"
+		"  --dt T            time step                           (default 0.2; carPath6.txt uses 0.3)\n"
 		"  --seed S          random seed                         (default: time based)\n";
 }
 
@@ -641,6 +654,7 @@ int main(int argc, char** argv)
 	std::string cmd = argv[1];
 	std::string pathFile = "carPath1.txt", pathsFile = "carPathX.txt", results;
 	int num = -1, samples = -1, runs = 100, env = 1;
+	double dtOverride = -1;
 	bool randomStart = false;
 	unsigned long long seed = (unsigned long long)time(NULL);
 
@@ -655,6 +669,7 @@ int main(int argc, char** argv)
 		else if (a == "--out") { outDir = next; ++i; }
 		else if (a == "--results") { results = next; ++i; }
 		else if (a == "--env") { env = atoi(next.c_str()); ++i; }
+		else if (a == "--dt") { dtOverride = atof(next.c_str()); ++i; }
 		else if (a == "--seed") { seed = strtoull(next.c_str(), NULL, 10); ++i; }
 		else if (a == "--random-start") { randomStart = true; }
 		else if (a == "-h" || a == "--help") { usage(); return 0; }
@@ -663,7 +678,9 @@ int main(int argc, char** argv)
 	seedRng(seed);
 
 	if (env == 2) initEnvironment2(); else initEnvironment();
+	if (dtOverride > 0) dt = dtOverride; // e.g. carPath6.txt was generated with dt = 0.3 (see car2D.h)
 
+	try {
 	if (cmd == "test") {
 		testPlan(pathFile, samples > 0 ? samples : 100000);
 	} else if (cmd == "mc") {
@@ -674,6 +691,11 @@ int main(int argc, char** argv)
 		generatePlans(pathsFile, num > 0 ? num : 1, randomStart);
 	} else {
 		usage();
+		cleanup();
+		return 1;
+	}
+	} catch (const std::runtime_error& e) {
+		std::cerr << "Error: " << e.what() << std::endl;
 		cleanup();
 		return 1;
 	}

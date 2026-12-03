@@ -93,7 +93,7 @@ different gain.
 
 ## 5. (2D) Monte Carlo ground truth uses the linearized sensor
 
-**Where:** `computePSSampling()`, 2D line 369: `z = H[k]*x_true + W[k]*n;`
+**Where:** `computePSSampling()`, 2D line 370: `z = H[k]*x_true + W[k]*n;`
 
 **Problem:** the "ground truth" measures with the *linearized* beacon model, so it contains the
 same linearization error as the estimators it is supposed to validate.

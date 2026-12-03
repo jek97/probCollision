@@ -107,6 +107,9 @@ cd ../LQGMP3D            && ../build/lqgmp3d test --samples 100000
 * **Time step per plan.** `carPath6.txt` was generated with `dt = 0.3` (the original required editing
   `car2D.h`); pass `--dt 0.3`.
 
+Problems found in the original code (not fixed here, to keep the paper's results) and how to fix
+them are described in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+
 ## Ubuntu note (3D plots)
 
 If `plot_3d.py` fails with `cannot import name 'docstring'`, apt's `python3-matplotlib` is shadowing a

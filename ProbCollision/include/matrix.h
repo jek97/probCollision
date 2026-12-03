@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <float.h>
+#include <iomanip>
 #include <iostream>
 #include <assert.h>
 #include <limits>
@@ -747,7 +748,7 @@ inline Matrix<_size, _size> care(const Matrix<_size, _size>& A, const Matrix<_si
 
 	W = H - SqrtH2;
 
-	return W.subMatrix<_size, _size>(_size, 0) * !W.subMatrix<_size, _size>(0, 0);
+	return W.template subMatrix<_size, _size>(_size, 0) * !W.template subMatrix<_size, _size>(0, 0);
 }
 
 // Eigen decomposition of a real symmetric matrix by converting to tridiagonal form followed by QL iteration

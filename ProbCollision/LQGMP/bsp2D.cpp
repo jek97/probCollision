@@ -460,7 +460,7 @@ void bspTree2d::query(const Matrix<SDIM>& x, const Matrix<SDIM, SDIM>& S, std::v
 		//std::cout << std::setprecision(12) << "edge: " << node->getSplitEdge() << " sqdist: " << sqdist << " sgndist: " << sgndist << std::endl;
 
 		if (sqdist <= radiusSq+deps) {
-			nbrs.insert(std::make_pair<double, int>(sqdist, node->getSplitEdge()));
+			nbrs.insert(std::make_pair(sqdist, node->getSplitEdge()));
 		}
 
 		if (sgndist*sgndist > radiusSq) {

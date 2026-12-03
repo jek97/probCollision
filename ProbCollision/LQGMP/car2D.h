@@ -8,15 +8,6 @@
 
 #define SAVEFILE "carPathX.txt"
 
-int cal_environment;
-int cal_obstacles;
-int cal_goal;
-int cal_rrt;
-int cal_paths, cal_paths_trunc;
-int cal_ellipse, cal_ellipse_trunc;
-int cal_point;
-int cal_beacons;
-
 int skip = 5;
 
 Matrix<UDIM> u_min, u_max;
@@ -29,6 +20,7 @@ double car_l;
 double b1x, b1y, b2x, b2y;
 
 bspTree2d * btree;
+geom2::World world; // replaces the Callisto obstacle group
 
 Matrix<XDIM> f(const Matrix<XDIM>& x, const Matrix<UDIM>& u, const Matrix<UDIM>& m) 
 {
@@ -60,6 +52,17 @@ void dfdm(const Matrix<XDIM>& x, const Matrix<UDIM>& u, Matrix<XDIM, UDIM>& J) {
 	J(1,0) = 0;  J(1,1) = 0;
 	J(2,0) = 0;  J(2,1) = dt*x[3]*(1+tan(u[1])*tan(u[1]))/car_l;
 	J(3,0) = dt; J(3,1) = 0;
+}
+
+// True measurement model (paper Sec. V-A): two beacon signal strengths that decay
+// quadratically with distance, plus the speed. dhdx below is its Jacobian.
+// (The original code only had the Jacobian; see the Monte Carlo fix.)
+Matrix<ZDIM> h(const Matrix<XDIM>& x, const Matrix<ZDIM>& n) {
+	Matrix<ZDIM> z;
+	z[0] = 1.0/(sqr(x[0] - b1x) + sqr(x[1] - b1y) + 1.0) + n[0];
+	z[1] = 1.0/(sqr(x[0] - b2x) + sqr(x[1] - b2y) + 1.0) + n[1];
+	z[2] = x[3] + n[2];
+	return z;
 }
 
 void dhdx(const Matrix<XDIM>& x, const Matrix<UDIM>& u, Matrix<ZDIM, XDIM>& J) {
@@ -126,86 +129,19 @@ void initEnvironment()
 	b1x = -7.5; b1y = 4.5;
 	b2x = 4.5; b2y = -7.5;
 
-	// Callisto init
-	CAL_SetViewParams(0, 0.0f, 0.0f, 26.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f); 
-	//CAL_SetViewParams(0, -4.0f, -2.5f, 12.0f, -4.0f, -2.5f, 0.0f, 0.0f, 1.0f, 0.0f); 
+	// Obstacles (CAL_CreateBox in the original): used for Monte Carlo / RRT collision checks
+	// and the LQG-MP clearance. The BSP edges below describe the same free-space boundary.
+	world.addBox(21.0, 1.0, 0.0, -10.0);
+	world.addBox(1.0, 21.0, -10.0, 0.0);
+	world.addBox(1.0, 21.0, 10.0, 0.0);
+	world.addBox(21.0, 1.0, 0.0, 10.0);
 
-	CAL_CreateGroup(&cal_rrt, 0, false, "RRT");
-	CAL_SetGroupColor(cal_rrt, 0, 1, 0);
+	world.addBox(3.0, 5.0, -9.0, -3.0);
+	world.addBox(6.0, 5.0, 7.0, -3.0);
+	world.addBox(5.0, 6.0, -3.0, 7.0);
+	world.addBox(5.0, 3.0, -3.0, -9.0);
 
-	CAL_CreateGroup(&cal_paths, 0, false, "Paths");
-	CAL_SetGroupColor(cal_paths, 0, 0, 0);
-
-	CAL_CreateGroup(&cal_paths_trunc, 0, false, "Truncated Paths");
-	CAL_SetGroupColor(cal_paths_trunc, 1, 0, 1);
-	//CAL_SetGroupColor(cal_paths_trunc, 0.5, 0, 0.5);
-
-	CAL_CreateGroup(&cal_point, 0, true, "Point");
-	CAL_CreateSphere(cal_point, 0, 0, 0, 0);
-
-	CAL_CreateGroup(&cal_goal, 0, false, "Goal region");
-	//CAL_SetGroupColor(cal_goal, 0.5, 0.0, 0.5, 0.5);
-	CAL_SetGroupColor(cal_goal, 0.0, 0.3, 0.7, 1.0f);
-	//CAL_CreateCylinder(cal_goal, (float) goalRadius, 0.05f, 0, 0, 0);
-	//CAL_SetGroupPosition(cal_goal, (float) goal[0], (float) goal[1], -0.05f);
-	//CAL_SetGroupOrientation(cal_goal, (float) (M_PI*0.5), 0, 0);
-	Vector2d p1, p2, mid, dv;
-	double len;
-	p1.x = goal[0] + 1.0; p1.y = goal[1] + 0.0;
-	for(int i = 1; i < 72; ++i) 
-	{
-		double theta = (i*5.0*M_DEG2RAD);
-		p2.x = goal[0] + goalRadius*cos(theta); p2.y = goal[1] + goalRadius*sin(theta);
-		dv = Vector2d(p2.x - p1.x, p2.y - p1.y);
-		len = norm(dv);
-		dv = dv/len;
-		mid = Vector2d(0.5*(p1.x + p2.x), 0.5*(p1.y + p2.y));
-
-		int obj;
-		CAL_CreateBox(cal_goal, (float)(len + 0.15), 0.15f, 0.01f, (float)mid.x, (float)mid.y, 0.02f, &obj);
-		CAL_SetObjectOrientation(obj, 0.0f, 0.0f, (float)(mod2pi(atan2(dv.y, dv.x))));
-
-		p1 = p2;
-	}
-
-	CAL_CreateGroup(&cal_beacons, 0, false, "Beacons");
-	//CAL_SetGroupColor(cal_beacons, 0, 0.3, 1.0, 1.0);
-	CAL_SetGroupColor(cal_beacons, 0.0, 0.6, 0.5, 1.0);
-	CAL_CreateBox(cal_beacons, 0.5f, 0.5f, 0.1f, (float)b1x, (float)b1y, 0.0f);
-	CAL_CreateBox(cal_beacons, 0.5f, 0.5f, 0.1f, (float)b2x, (float)b2y, 0.0f);
-	
-	CAL_CreateGroup(&cal_ellipse, 0, false, "Ellipse");
-	//CAL_SetGroupColor(cal_ellipse, 0, 1, 0, 0.6f);
-	//CAL_SetGroupColor(cal_ellipse, 0, 0.6, 0, 1.0f);
-	CAL_SetGroupColor(cal_ellipse, 0.2, 0.2, 0.2, 0.5f);
-	//CAL_SetGroupColor(cal_ellipse, 0.0, 0.5, 1.0, 0.5f);
-	//int obj;
-	//CAL_CreateCylinder(cal_ellipse, 1, 0.1f, 0, 0, 0.1f, &obj);
-	//CAL_SetObjectOrientation(obj, (float) (M_PI*0.5), 0, 0);
-
-	CAL_CreateGroup(&cal_ellipse_trunc, 0, false, "EllipseTruncated");
-	//CAL_SetGroupColor(cal_ellipse_trunc, 0, 0, 0.7, 1.0f);
-	CAL_SetGroupColor(cal_ellipse_trunc, 1.0, 1.0, 1.0, 1.0f);
-	
-	CAL_CreateGroup(&cal_environment, 0, true, "Environment");
-	CAL_CreateGroup(&cal_obstacles, cal_environment, true, "Obstacles");
-	//CAL_SetGroupColor(cal_obstacles, 0.7f, 0.0f, 0.0f, 1.0f);
-	//CAL_SetGroupColor(cal_obstacles, 1.0f, 0.62f, 0.25f, 1.0f);
-	CAL_SetGroupColor(cal_obstacles, 1.0f, 0.643f, 0.1f, 1.0f);
-	
-	CAL_CreateBox(cal_obstacles, 21.0f, 1.0f, 0.1f, 0.0f, -10.0f, -0.05f);
-	CAL_CreateBox(cal_obstacles, 1.0f, 21.0f, 0.1f, -10.0f, 0.0f, -0.05);
-	CAL_CreateBox(cal_obstacles, 1.0f, 21.0f, 0.1f, 10.0f, 0.0f, -0.05);
-	CAL_CreateBox(cal_obstacles, 21.0f, 1.0f, 0.1f, 0.0f, 10.0f, -0.05);
-
-	CAL_CreateBox(cal_obstacles, 3.0f, 5.0f, 0.1f, -9.0f, -3.0f, -0.05);
-	CAL_CreateBox(cal_obstacles, 6.0f, 5.0f, 0.1f, 7.0f, -3.0f, -0.05);
-	CAL_CreateBox(cal_obstacles, 5.0f, 6.0f, 0.1f, -3.0f, 7.0f, -0.05);
-	CAL_CreateBox(cal_obstacles, 5.0f, 3.0f, 0.1f, -3.0f, -9.0f, -0.05);
-
-	//CAL_CreateBox(cal_obstacles, 5.0f, 15.0f, 0.1f, -3.0f, 7.0f, -0.05);
-
-	CAL_CreateBox(cal_obstacles, 5.0f, 5.0f, 0.1f, -3.0f, -3.0f, -0.05);
+	world.addBox(5.0, 5.0, -3.0, -3.0);
 
 	// init BSP tree
 	btree = new bspTree2d();
@@ -267,8 +203,6 @@ void initEnvironment()
 		Vector2d* dv = e->getDirVec();
 
 		int obj;
-		CAL_CreateBox(cal_obstacles, (float)(e->getLength()+0.2), 0.2f, 0.2f, (float)mid->x, (float)mid->y, 0.0f, &obj);
-		CAL_SetObjectOrientation(obj, 0.0f, 0.0f, (float)(mod2pi(atan2(dv->y, dv->x))));
 	}
 	*/
 
@@ -295,43 +229,15 @@ void initEnvironment2()
 	u_min[0] = -0.5; u_min[1] = -M_PI/4;
 	u_max[0] = 0.5;  u_max[1] = M_PI/4;
 
-	CAL_SetViewParams(0, 0.0f, 0.0f, 26.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f); 
-
-	CAL_CreateGroup(&cal_rrt, 0, false, "RRT");
-	CAL_SetGroupColor(cal_rrt, 0, 1, 0);
-
-	CAL_CreateGroup(&cal_paths, 0, false, "Paths");
-	CAL_SetGroupColor(cal_paths, 0, 0, 1);
-
-	CAL_CreateGroup(&cal_paths_trunc, 0, false, "Truncated Paths");
-	CAL_SetGroupColor(cal_paths_trunc, 1, 0, 0);
-
-	CAL_CreateGroup(&cal_point, 0, true, "Point");
-	CAL_CreateSphere(cal_point, 0, 0, 0, 0);
-
-	CAL_CreateGroup(&cal_goal, 0, false, "Goal region");
-	CAL_SetGroupColor(cal_goal, 0, 1, 1, 0.5);
-	CAL_CreateCylinder(cal_goal, (float) goalRadius, 0.02f, 0, 0, 0);
-	CAL_SetGroupPosition(cal_goal, (float) goal[0], (float) goal[1], 0.0f);
-	CAL_SetGroupOrientation(cal_goal, (float) (M_PI*0.5), 0, 0);
-
-	CAL_CreateGroup(&cal_ellipse, 0, false, "Ellipse");
-	CAL_SetGroupColor(cal_ellipse, 0, 1, 0, 0.6f);
 		
-	CAL_CreateGroup(&cal_ellipse_trunc, 0, false, "EllipseTruncated");
-	CAL_SetGroupColor(cal_ellipse_trunc, 0, 0, 1, 0.6f);
 
-	CAL_CreateGroup(&cal_environment, 0, true, "Environment");
-	CAL_CreateGroup(&cal_obstacles, cal_environment, true, "Obstacles");
-	CAL_SetGroupColor(cal_obstacles, 0.7f, 0.0f, 0.0f, 1.0f);
+	world.addBox(21.0, 1.0, 0.0, -10.0);
+	world.addBox(1.0, 21.0, -10.0, 0.0);
+	world.addBox(1.0, 21.0, 10.0, 0.0);
+	world.addBox(21.0, 1.0, 0.0, 10.0);
 
-	CAL_CreateBox(cal_obstacles, 21.0f, 1.0f, 0.1f, 0.0f, -10.0f, 0.0f);
-	CAL_CreateBox(cal_obstacles, 1.0f, 21.0f, 0.1f, -10.0f, 0.0f, 0.0f);
-	CAL_CreateBox(cal_obstacles, 1.0f, 21.0f, 0.1f, 10.0f, 0.0f, 0.0f);
-	CAL_CreateBox(cal_obstacles, 21.0f, 1.0f, 0.1f, 0.0f, 10.0f, 0.0f);
-
-	CAL_CreateBox(cal_obstacles, 14.0f, 6.0f, 0.1f, 0.0f, 4.0f, 0.0f);
-	CAL_CreateBox(cal_obstacles, 14.0f, 6.0f, 0.1f, 0.0f, -4.0f, 0.0f);
+	world.addBox(14.0, 6.0, 0.0, 4.0);
+	world.addBox(14.0, 6.0, 0.0, -4.0);
 
 	// init BSP tree
 	btree = new bspTree2d();
@@ -378,7 +284,6 @@ void initEnvironment2()
 
 void cleanup() {
 	delete btree;
-	CAL_End();
 }
 
 #endif

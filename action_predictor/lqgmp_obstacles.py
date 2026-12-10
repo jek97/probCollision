@@ -114,6 +114,8 @@ Usage:
     python3 lqgmp_obstacles.py --map maps/car_map.json             # map from file
     python3 lqgmp_obstacles.py --save-map maps/car_map.json        # write the map in use
     python3 lqgmp_obstacles.py --heatmap out/heat.png              # debug heatmap (0.1 m cells)
+    python3 lqgmp_obstacles.py --init start.json                   # noisy start (mean, cov)
+    python3 lqgmp_obstacles.py --save-end end.json                 # end outcome, for the next --init
 """
 
 import argparse
@@ -745,8 +747,9 @@ def build_car_map():
 # The estimator
 
 
-def preprocess(model, path_x, path_u, dt, omap):
-    """Jacobians and sensor noise along the nominal plan, LQR gains L[k], Kalman gains K[k]."""
+def preprocess(model, path_x, path_u, dt, omap, P_init=None):
+    """Jacobians and sensor noise along the nominal plan, LQR gains L[k], Kalman gains K[k].
+    P_init: covariance of the initial estimation error (true - estimate); default model.P0."""
     l = len(path_x)
     XD, UD, MD, ZD = model.XDIM, model.UDIM, model.MDIM, model.ZDIM
     A = [np.zeros((XD, XD)) for _ in range(l)]
@@ -774,7 +777,7 @@ def preprocess(model, path_x, path_u, dt, omap):
         S = model.C_COST + An.T @ S @ An + An.T @ S @ Bn @ L[k]
 
     # Kalman filter: forward recursion
-    P = model.P0.copy()
+    P = (model.P0 if P_init is None else P_init).copy()
     for k in range(1, l):
         P = A[k] @ P @ A[k].T + V[k] @ model.M_NOISE @ V[k].T
         K[k] = P @ H[k].T @ np.linalg.inv(H[k] @ P @ H[k].T + W[k] @ N[k] @ W[k].T)
@@ -1047,7 +1050,41 @@ def plot_heatmap(res, omap, path_x, filename, title=""):
 
 
 
-def compute_collision_outcomes(model, path_x, path_u, omap, dt=None, cutoff=MAHAL_CUTOFF, heat_res=None):
+def initial_distribution(model, path_x0, init=None):
+    """
+    Initial Gaussian of [true state; estimate] (absolute, 2*XDIM) as (mean, cov).
+
+    init = None: the default of the paper: the robot starts at the plan's first state and
+           knows it is there up to P0, i.e. estimate = x*_0 exactly, true ~ N(x*_0, P0).
+    init = (mean, cov) with XDIM entries: a noisy start position "the robot believes it is
+           at `mean`, the true state is N(mean, cov)": estimate = mean exactly, true state
+           N(mean, cov). Use this when the plan is computed online, from the robot's actual
+           estimate.
+    init = (mean, cov) with 2*XDIM entries: a full joint Gaussian of [true state; estimate],
+           e.g. the "end reached" outcome of a previous action (result["survival"]). Use this
+           to predict a sequence of actions in advance: across executions the robot ends the
+           previous action believing different things, and that spread is kept.
+    The plan should start at (or near) the mean: the method linearises around the plan, and
+    the initial mean enters as a deviation from path_x[0].
+    """
+    XD = model.XDIM
+    if init is None:
+        mean = np.concatenate([path_x0, path_x0])
+        cov = np.zeros((2 * XD, 2 * XD))
+        cov[:XD, :XD] = model.P0
+        return mean, cov
+    m, C = np.asarray(init[0], dtype=float), np.asarray(init[1], dtype=float)
+    if m.shape == (XD,) and C.shape == (XD, XD):
+        cov = np.zeros((2 * XD, 2 * XD))
+        cov[:XD, :XD] = C
+        return np.concatenate([m, m]), cov
+    if m.shape == (2 * XD,) and C.shape == (2 * XD, 2 * XD):
+        return m.copy(), 0.5 * (C + C.T)
+    raise ValueError(f"initial mean / covariance must have {XD} or {2 * XD} entries")
+
+
+def compute_collision_outcomes(model, path_x, path_u, omap, dt=None, cutoff=MAHAL_CUTOFF, heat_res=None,
+                               init=None):
     """
     Propagate the plan with absorbing collisions and return the outcomes.
 
@@ -1078,6 +1115,10 @@ def compute_collision_outcomes(model, path_x, path_u, omap, dt=None, cutoff=MAHA
     (The propagation itself must stay 2*XDIM: the controller acts on the estimate.)
 
     With heat_res (cell size in m) a debug Heatmap is also accumulated (see Heatmap).
+
+    init: the initial distribution (default: plan start with uncertainty P0); see
+    initial_distribution() for the accepted forms, including a previous action's
+    result["survival"] (mean, cov) to chain actions.
     """
     t0 = time.perf_counter()
     dt = model.DT_DEFAULT if dt is None else dt
@@ -1085,7 +1126,14 @@ def compute_collision_outcomes(model, path_x, path_u, omap, dt=None, cutoff=MAHA
     path_u = np.asarray(path_u, dtype=float)
     l = len(path_x)
     XD, MD, ZD = model.XDIM, model.MDIM, model.ZDIM
-    A, B, V, H, W, N, L, K = preprocess(model, path_x, path_u, dt, omap)
+    mean0, R0 = initial_distribution(model, path_x[0], init)
+    gap = float(np.linalg.norm(mean0[:SDIM] - path_x[0, :SDIM]))
+    if gap > max(1.0, 5.0 * math.sqrt(np.linalg.eigvalsh(R0[:SDIM, :SDIM])[-1])):
+        warnings.warn(f"the initial mean is {gap:.2f} m from the start of the plan: the method "
+                      "linearises around the plan, so the plan should start where the robot is")
+    # the Kalman gains start from the covariance of the estimation error (true - estimate)
+    Terr = np.hstack([np.eye(XD), -np.eye(XD)])
+    A, B, V, H, W, N, L, K = preprocess(model, path_x, path_u, dt, omap, P_init=Terr @ R0 @ Terr.T)
 
     n = 2 * XD
     names = {gid: nm for gid, nm in enumerate(omap.names)}
@@ -1093,9 +1141,8 @@ def compute_collision_outcomes(model, path_x, path_u, omap, dt=None, cutoff=MAHA
     acc = {}  # key -> [w, m1, m2, t1, t2]
     history = []  # per stage: (k, survival before k, {name: probability of colliding at k})
 
-    y = np.zeros(n)  # deviation of the mean from [x*_k; x*_k]
-    R = np.zeros((n, n))
-    R[:XD, :XD] = model.P0
+    y = mean0 - np.concatenate([path_x[0], path_x[0]])  # deviation of the mean from [x*_k; x*_k]
+    R = R0.copy()
     ps = 1.0  # probability of no collision so far
     free_mean, free_cov = None, None
     heat = Heatmap(omap, heat_res) if heat_res else None
@@ -1190,6 +1237,10 @@ def main():
     ap.add_argument("--cutoff", type=float, default=MAHAL_CUTOFF, help="skip obstacles beyond this many sigma")
     ap.add_argument("--heatmap", help="write the debug heatmap to this image file (e.g. out/heat.png)")
     ap.add_argument("--heat-res", type=float, default=0.1, help="heatmap cell size in m (default 0.1)")
+    ap.add_argument("--init", help="initial distribution, JSON {\"mean\": [...], \"cov\": [[...]]} with "
+                                   "XDIM entries (noisy start) or 2*XDIM ([true; estimate], e.g. a saved end)")
+    ap.add_argument("--save-end", help="write the 'end reached' outcome (probability, mean, cov) to this JSON "
+                                       "file, usable as --init of the next action")
     args = ap.parse_args()
 
     model = load_model(args.robot)
@@ -1212,8 +1263,13 @@ def main():
     if args.dt is not None:
         dt = args.dt
 
+    init = None
+    if args.init:
+        with open(args.init) as fh:
+            d = json.load(fh)
+        init = (d["mean"], d["cov"])
     res = compute_collision_outcomes(model, path_x, path_u, omap, dt=dt, cutoff=args.cutoff,
-                                     heat_res=args.heat_res if args.heatmap else None)
+                                     heat_res=args.heat_res if args.heatmap else None, init=init)
 
     XD = model.XDIM
     np.set_printoptions(precision=3, suppress=True)
@@ -1234,6 +1290,12 @@ def main():
     if args.heatmap:
         plot_heatmap(res, omap, path_x, args.heatmap, title=f"{model.NAME}\n{name}")
         print(f"  Heatmap written to {args.heatmap}")
+    if args.save_end:
+        with open(args.save_end, "w") as fh:
+            json.dump({"probability": s["probability"], "mean": s["mean"].tolist(), "cov": s["cov"].tolist(),
+                       "state": [f"true_{v}" for v in model.STATE_NAMES] + [f"est_{v}" for v in model.STATE_NAMES]},
+                      fh, indent=1)
+        print(f"  End outcome written to {args.save_end}")
 
 
 if __name__ == "__main__":

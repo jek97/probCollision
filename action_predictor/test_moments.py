@@ -262,6 +262,36 @@ p_bat = dict((k, w) for k, w, _, _ in cols).get(("state", 0), 0.0)
 check("P(any collision or battery empty) vs MC", 1 - wf, (hit | bat).mean(), 1e-3)
 check("P(battery empty, in free space) vs MC", p_bat, bat.mean(), 1e-3)
 
+print("initial distribution (noisy start, chaining)")
+px, pu, dt0, _ = CAR.default_plan()
+ref = lo.compute_collision_outcomes(CAR, px, pu, omap, dt0)
+r4 = lo.compute_collision_outcomes(CAR, px, pu, omap, dt0, init=(px[0], CAR.P0))
+C8 = np.zeros((8, 8))
+C8[:4, :4] = CAR.P0
+r8 = lo.compute_collision_outcomes(CAR, px, pu, omap, dt0, init=(np.r_[px[0], px[0]], C8))
+check("init = (x*_0, P0) reproduces the default", r4["p_collision"], ref["p_collision"], 1e-14)
+check("init as 2*XDIM joint reproduces the default", r8["p_collision"], ref["p_collision"], 1e-14)
+# noisy start "believes it is at m, true state N(m, C)": estimate = m exactly, true ~ N(m, C)
+# (note: a larger initial covariance does NOT always raise P(collision): it also raises the
+# Kalman gains for a while; on carPath1 4*P0 gives 0.6797 < 0.6851, and a Monte Carlo of the
+# same linear model agrees: 0.7090 < 0.7132)
+m0 = px[0] + np.array([0.1, -0.05, 0.02, 0.0])
+m8, C8b = lo.initial_distribution(CAR, px[0], (m0, 4 * CAR.P0))
+check("noisy start: mean = [m; m]", m8, np.r_[m0, m0], 0)
+check("noisy start: cov = [[C, 0], [0, 0]]", C8b, np.block([[4 * CAR.P0, np.zeros((4, 4))], [np.zeros((4, 8))]]), 0)
+# chaining: the end outcome of the diffdrive plan as the start of a short plan from there
+dpx, dpu, ddt, _ = DD.default_plan()
+first = lo.compute_collision_outcomes(DD, dpx, dpu, omap_b, ddt)
+end = first["survival"]
+x0 = end["mean"][4:]  # the next plan starts where the robot believes it is
+nx = [x0]
+for _ in range(20):
+    nx.append(DD.f(nx[-1], [0.3, 0.0], np.zeros(DD.MDIM), ddt))
+nu = np.array([[0.3, 0.0]] * 20 + [[0.0, 0.0]])
+second = lo.compute_collision_outcomes(DD, np.array(nx), nu, omap_b, ddt, init=(end["mean"], end["cov"]))
+check("chained action: probabilities add up to 1", second["p_collision"] + second["survival"]["probability"], 1.0, 1e-12)
+check("chained action: starts from the previous end distribution", second["history"][0][1], 1.0, 0)
+
 print("map: save / load round trip and validation")
 with tempfile.TemporaryDirectory() as d:
     fn = os.path.join(d, "m.json")

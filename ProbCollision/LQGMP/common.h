@@ -89,10 +89,10 @@ inline double cdf(double x) {
 // NB: this is the correct formula. The paper's Eqs. (1DtruncMu)/(1DtruncSigma) have the
 // signs of the lambda*sigma and alpha*lambda terms flipped.
 inline void truncate(double x, double mean, double var, double& newMean, double& newVar) {
-	double stddev = sqrt(var);
-	double y = (x - mean) / stddev;
-	double z = pdf(y) / cdf(y);
-	newMean = mean - z*stddev;
+	double stddev = sqrt(var); // evaluate standard deviation
+	double y = (x - mean) / stddev; // number of standard deviations from the mean to the wall
+	double z = pdf(y) / cdf(y); // inverse Mills ratio
+	newMean = mean - z*stddev; 
 	newVar = var*(1.0 - z*(y + z));
 }
 

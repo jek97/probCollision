@@ -76,6 +76,7 @@ double probSuccess(const Matrix<SDIM>& x, const Matrix<SDIM, SDIM>& S, std::vect
 double lqgmpTruncation(const Matrix<2*XDIM>& x, const Matrix<2*XDIM, 2*XDIM>& S, Matrix<2*XDIM>& xDelta,
 					   Matrix<2*XDIM, 2*XDIM>& SDelta, std::vector<std::pair<Matrix<SDIM>, double> >& cvx)
 {
+	// initialize variables
 	double yMean, yVar, yNewMean, yNewVar;
 	Matrix<2*XDIM> xyCovar, L;
 	xDelta.reset();
@@ -85,29 +86,35 @@ double lqgmpTruncation(const Matrix<2*XDIM>& x, const Matrix<2*XDIM, 2*XDIM>& S,
 
 	int ncvx = (int)cvx.size();
 	for(int i = 0; i < ncvx; ++i) {
+		// get the constraint i, representing a wall "free side: aᵀp ≤ b"
 		std::pair<Matrix<SDIM>, double>& c = cvx[i];
 
+		// add constraint to the constraint vector p, a
 		Matrix<2*XDIM> A;
 		A.reset();
 		A.insert<SDIM,1>(0,0,c.first);
 
+		// add constraint offset b
 		double B = c.second;
 
+		// project robot state gaussian on the wall normal obtaining a new 1D gaussian
 		yMean = tr(~A*x);
 		yVar = tr(~A*S*A);
 
+		// truncate the 1D gaussian obtsinaing the collision free part
 		truncate(B, yMean, yVar, yNewMean, yNewVar);
 
 		xyCovar = S*A;
 		L = (xyCovar/yVar);
 
 		double ratio1 = (yNewVar/yVar);
-		double ratio2 = cdf((B - tr(~A*x))/(sqrt(tr(~A*S*A))));
+		double ratio2 = cdf((B - tr(~A*x))/(sqrt(tr(~A*S*A)))); // evaluate the probability of being on the free side of the obstacle
 
+		// carry the 1D change back to the 8 dimensions (evaluate the shift of the state gaussian due to truncation)
 		xDelta += L*(yNewMean - yMean);
 		SDelta += ((ratio1 - 1.0)*yVar)*(L*~L);
-
-		ps *= ratio2;
+		
+		ps *= ratio2; // accumulate the collision free probability
 	}
 
 	checkNaN(xDelta);
@@ -118,8 +125,10 @@ double lqgmpTruncation(const Matrix<2*XDIM>& x, const Matrix<2*XDIM, 2*XDIM>& S,
 
 void preprocess(const std::vector<PathNode>& path)
 {
+	// given teh path as a collection of control input and nominal states reached (you can evaluate that from the dynamic model without noise)
 	int l = (int) path.size();
 
+	// clear the matrices
 	A.clear(); B.clear(); V.clear(); H.clear(); W.clear(); L.clear(); K.clear(); y.clear(); R.clear();
 
 	A.resize(l); // process matrix
@@ -132,7 +141,7 @@ void preprocess(const std::vector<PathNode>& path)
 
 	initMatrices(C, D, P0, M, N);
 
-	// Jacobians
+	// Evaluate Jacobians  A[k], B[k], V[k], H[k], W[k] are evaluated along the nominal plan. Convention: A[k] takes the state from stage k−1 to stage k
 	for (int k = 1; k < l; ++k) {
 		const Matrix<XDIM>& x = path[k-1].x;
 		const Matrix<UDIM>& u = path[k-1].u;
@@ -145,7 +154,7 @@ void preprocess(const std::vector<PathNode>& path)
 		dhdn(x, u, W[k]);
 	}
 
-	// LQR
+	// LQR:  Backward Riccati recursion that gives the feedback gains L[k] (u = u* + L·x̂).
 	Matrix<XDIM, XDIM> S;
 	S = C;
 	L[l - 1] = zeros<UDIM, XDIM>();
@@ -154,7 +163,7 @@ void preprocess(const std::vector<PathNode>& path)
 		S = C + ~A[k+1]*S*A[k+1] + ~A[k+1]*S*B[k+1]*L[k];
 	}
 
-	// Kalman
+	// Kalman:  Forward recursion that gives K[k]. Because the model is linearized, the covariances don't depend on the actual measurements, so all gains can be computed before execution.
 	Matrix<XDIM, XDIM> P;
 	P = P0;
 	K[0] = zeros<XDIM, ZDIM>();
@@ -234,9 +243,10 @@ double computeLQGMPTruncate(const std::vector<PathNode>& path, bool vis = false,
 	Timer t;
 	t.start();
 
+	// preprocess the path
 	int l = (int) path.size();
 
-	preprocess(path);
+	preprocess(path); // Jacobians A,B,V,H,W  +  gains L[k], K[k]
 
 	std::vector<Matrix<2*XDIM, 2*XDIM> > F(l);
 	std::vector<Matrix<2*XDIM, UDIM+ZDIM> > G(l);
@@ -245,8 +255,9 @@ double computeLQGMPTruncate(const std::vector<PathNode>& path, bool vis = false,
 	R.resize(l);
 
 	// Combination of LQR and Kalman
+	// initializ the matrices to the right size
 	Matrix<UDIM+ZDIM, UDIM+ZDIM> Q = zeros<UDIM+ZDIM, UDIM+ZDIM>();
-	Q.insert(0,0, M); Q.insert(UDIM, UDIM, N);
+	Q.insert(0,0, M); Q.insert(UDIM, UDIM, N); // covariance of the noise vector [m; n]
 
 	y[0].reset();
 	R[0].reset();
@@ -259,20 +270,25 @@ double computeLQGMPTruncate(const std::vector<PathNode>& path, bool vis = false,
 
 	double ps = 1.0;
 
+	// for every step of the plan
 	for (int k = 1; k < l; ++k)
 	{
 		// Truncate
+		// get the nominal state (column vector) and stuck it over itself in the vector ykm1
 		ykm1.reset();
 		ykm1.insert<XDIM,1>(0,0,path[k-1].x);
 		ykm1.insert<XDIM,1>(XDIM,0,path[k-1].x);
 
 		std::vector<std::pair<Matrix<SDIM>, double> > cvx;
 
+		// check the free space around the mean position between nominal and estimate, obtaining the half plane aᵀp ≤ b of the walls within 3σ of the current distribution
 		btree->query((ykm1 + y[k-1]).subMatrix<SDIM,1>(0,0), R[k-1].subMatrix<SDIM, SDIM>(0,0), cvx);
 
+		// evaluate the coniditional probability of reaching state k-1 and that stage k-1 doesn't get into a collision and accumulate it in ps by multiplication,
+		// also evaluate the gaussian shift obtained by removing the collision gaussian part (yDelta, RDelta)
 		ps *= lqgmpTruncation((ykm1 + y[k-1]), R[k-1], yDelta, RDelta, cvx);
 
-		// Recompute Jacobians
+		// Recompute Jacobians: re-linearize around the new state with variance (different from the nominal one due to the shift) and recompute the jacobians
 		Matrix<XDIM> x = (ykm1 + yDelta).subMatrix<XDIM,1>(0,0);
 		Matrix<UDIM> u = path[k-1].u;
 
@@ -283,12 +299,17 @@ double computeLQGMPTruncate(const std::vector<PathNode>& path, bool vis = false,
 		dhdx(x, u, H[k]);
 		dhdn(x, u, W[k]);
 
-		F[k].insert(0,0,     A[k]);           F[k].insert(0,XDIM,     B[k]*L[k-1]);
-		F[k].insert(XDIM,0, K[k]*H[k]*A[k]); F[k].insert(XDIM,XDIM, A[k] + B[k]*L[k-1] - K[k]*H[k]*A[k]);
+		// re evaluate the one-step closed-loop dynamics from stage k−1 to stage k: F, G due to the re-linearization
+		F[k].insert(0,0,     A[k]); // how the true deviation evolves on its own
+		F[k].insert(0,XDIM,     B[k]*L[k-1]);  // the controller acts on the estimate and moves the true state
+		F[k].insert(XDIM,0, K[k]*H[k]*A[k]); // the measurement feeds the true state into the estimate
+		F[k].insert(XDIM,XDIM, A[k] + B[k]*L[k-1] - K[k]*H[k]*A[k]); // the estimate's own prediction, corrected by the filter
 
-		G[k].insert(0,0,     V[k]);           G[k].insert(0,UDIM, zeros<XDIM,ZDIM>());
-		G[k].insert(XDIM,0, K[k]*H[k]*V[k]); G[k].insert(XDIM,UDIM, K[k]*W[k]);
+		G[k].insert(0,0,     V[k]); G[k].insert(0,UDIM, zeros<XDIM,ZDIM>()); // motion noise hits the true state; sensor noise doesn't
+		G[k].insert(XDIM,0, K[k]*H[k]*V[k]); G[k].insert(XDIM,UDIM, K[k]*W[k]); // both noises reach the estimate through the measurement
 
+		// propagate the new state deviation y and variance R for the collision free part of the gaussian for the next iteration
+		//  The result is the a priori distribution of stage k given that stages 0 … k−1 were collision-free
 		y[k] = F[k]*(y[k-1] + yDelta);
 		R[k] = F[k]*(R[k-1] + RDelta)*~F[k] + G[k]*Q*~G[k];
 	}
@@ -302,7 +323,7 @@ double computeLQGMPTruncate(const std::vector<PathNode>& path, bool vis = false,
 		for (int i = 0; i < l; ++i) f << i << "," << path[i].x[0] << "," << path[i].x[1] << "\n";
 	}
 
-	return (1-ps);
+	return (1-ps); // return the probability that the path is collision free
 }
 
 // Monte Carlo ground truth: closed-loop simulation with LQR feedback and a Kalman filter.

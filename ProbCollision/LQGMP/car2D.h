@@ -1,10 +1,10 @@
 #ifndef __CAR2D_H__
 #define __CAR2D_H__
 
-#define SDIM 2
-#define XDIM 4
-#define UDIM 2
-#define ZDIM 3
+#define SDIM 2 // position (x, y)
+#define XDIM 4 // state is (x, y, theta, v) (car-like robot)
+#define UDIM 2 // control input (a, phi) where a is teh accelleration and phi the steering angle
+#define ZDIM 3 // masurements 2 readings of the beacon's signal strenght and one reading of the velocity from teh speedometer
 
 #define SAVEFILE "carPathX.txt"
 
@@ -24,6 +24,7 @@ geom2::World world; // replaces the Callisto obstacle group
 
 Matrix<XDIM> f(const Matrix<XDIM>& x, const Matrix<UDIM>& u, const Matrix<UDIM>& m) 
 {
+	// stochastic dynamics model obtaining the next state given the current one x, the control input u and the noise m. hardcoded for the robot type 
 	Matrix<XDIM> x_new;
 	x_new = x;
 	x_new[0] += dt*x[3]*cos(x[2]);
@@ -34,6 +35,7 @@ Matrix<XDIM> f(const Matrix<XDIM>& x, const Matrix<UDIM>& u, const Matrix<UDIM>&
 }
 
 void dfdx(const Matrix<XDIM>& x, const Matrix<UDIM>& u, Matrix<XDIM, XDIM>& J) {
+	// jacobian of the robot model respect the state
 	J(0,0) = 1; J(0,1) = 0; J(0,2) = -dt*x[3]*sin(x[2]); J(0,3) = dt*cos(x[2]);       
 	J(1,0) = 0; J(1,1) = 1; J(1,2) = dt*x[3]*cos(x[2]);  J(1,3) = dt*sin(x[2]);       
 	J(2,0) = 0; J(2,1) = 0; J(2,2) = 1;                  J(2,3) = dt*tan(u[1])/car_l; 
@@ -41,6 +43,7 @@ void dfdx(const Matrix<XDIM>& x, const Matrix<UDIM>& u, Matrix<XDIM, XDIM>& J) {
 }
 
 void dfdu(const Matrix<XDIM>& x, const Matrix<UDIM>& u, Matrix<XDIM, UDIM>& J) {
+	// jacobian of the robot model respect the control input
 	J(0,0) = 0;  J(0,1) = 0;
 	J(1,0) = 0;  J(1,1) = 0;
 	J(2,0) = 0;  J(2,1) = dt*x[3]*(1+tan(u[1])*tan(u[1]))/car_l;
@@ -48,6 +51,7 @@ void dfdu(const Matrix<XDIM>& x, const Matrix<UDIM>& u, Matrix<XDIM, UDIM>& J) {
 }
 
 void dfdm(const Matrix<XDIM>& x, const Matrix<UDIM>& u, Matrix<XDIM, UDIM>& J) {
+	// jacobian of the robot model respect the noise
 	J(0,0) = 0;  J(0,1) = 0;
 	J(1,0) = 0;  J(1,1) = 0;
 	J(2,0) = 0;  J(2,1) = dt*x[3]*(1+tan(u[1])*tan(u[1]))/car_l;
@@ -58,6 +62,7 @@ void dfdm(const Matrix<XDIM>& x, const Matrix<UDIM>& u, Matrix<XDIM, UDIM>& J) {
 // quadratically with distance, plus the speed. dhdx below is its Jacobian.
 // (The original code only had the Jacobian; see the Monte Carlo fix.)
 Matrix<ZDIM> h(const Matrix<XDIM>& x, const Matrix<ZDIM>& n) {
+	// stochastic measurement model
 	Matrix<ZDIM> z;
 	z[0] = 1.0/(sqr(x[0] - b1x) + sqr(x[1] - b1y) + 1.0) + n[0];
 	z[1] = 1.0/(sqr(x[0] - b2x) + sqr(x[1] - b2y) + 1.0) + n[1];
@@ -66,6 +71,7 @@ Matrix<ZDIM> h(const Matrix<XDIM>& x, const Matrix<ZDIM>& n) {
 }
 
 void dhdx(const Matrix<XDIM>& x, const Matrix<UDIM>& u, Matrix<ZDIM, XDIM>& J) {
+	// jacobian of the measurement model respect the state
 	//J(0,0) = 1; J(0,1) = 0; J(0,2) = 0; J(0,3) = 0;
 	//J(1,0) = 0; J(1,1) = 1; J(1,2) = 0; J(1,3) = 0;
 	
@@ -78,12 +84,14 @@ void dhdx(const Matrix<XDIM>& x, const Matrix<UDIM>& u, Matrix<ZDIM, XDIM>& J) {
 }
 
 void dhdn(const Matrix<XDIM>& x, const Matrix<UDIM>& u, Matrix<ZDIM, ZDIM>& J) {
+	// jacobian of the measurement model respect the noise
 	J = identity<ZDIM>();
 }
 
 void initMatrices(Matrix<XDIM, XDIM>& C, Matrix<UDIM, UDIM>& D, Matrix<XDIM, XDIM>& P0, Matrix<UDIM, UDIM>& M, Matrix<ZDIM, ZDIM>& N)
 {
 	// Initialization
+	// controller gains used by the controller in the feedback control, they will be turned in Lt (eq. 7) by preprocess() method.
 	C = identity<XDIM>();
 	D = identity<UDIM>();
 
@@ -91,9 +99,9 @@ void initMatrices(Matrix<XDIM, XDIM>& C, Matrix<UDIM, UDIM>& D, Matrix<XDIM, XDI
 	//M = identity<UDIM>() * sqr(0.05);
 	//N = identity<ZDIM>() * sqr(0.05);
 
-	P0 = identity<XDIM>() * sqr(0.075);
-	M = identity<UDIM>() * sqr(0.015);
-	N = identity<ZDIM>() * sqr(0.01);
+	P0 = identity<XDIM>() * sqr(0.075); // initial uncertainty
+	M = identity<UDIM>() * sqr(0.015); // motion noise
+	N = identity<ZDIM>() * sqr(0.01); // sensor noise
 }
 
 void initEnvironment() 
@@ -104,33 +112,37 @@ void initEnvironment()
 	//start[0] = 5.5; start[1] = 7.5; start[2] = M_PI*1.5; start[3] = 0.1;
 	//start[0] = 2.5; start[1] = -3.5; start[2] = M_PI*0.5; start[3] = 0.1;
 	
-	start[0] = 7.5; start[1] = 3.5; start[2] = M_PI*0.75; start[3] = 0.1;
-	goal[0] = -7.5; goal[1] = -7.5;
+	start[0] = 7.5; start[1] = 3.5; start[2] = M_PI*0.75; start[3] = 0.1; // starting state
+	goal[0] = -7.5; goal[1] = -7.5; // goal state
 	
-	goalRadius = 1;
+	goalRadius = 1; // aproximation to reach teh goal
 
 	// carPath1.txt
-	dt = 0.2;
+	dt = 0.2; // frequency of the system
 
 	// carPath6.txt
 	//dt = 0.3;
 
-	car_l = 1;
+	car_l = 1; // car wheel base (distance between the axles) in the direction of motion, used in the robot model dynamic
 
 	//x_min[0] = -10; x_min[1] = -10; x_min[2] = -0.75*M_PI; x_min[3] = 0;
 	//x_max[0] = 10;  x_max[1] = 10;  x_max[2] = 1.25*M_PI;  x_max[3] = 2;
 
+	// state boundary
 	x_min[0] = -10; x_min[1] = -10; x_min[2] = 0.0*M_PI; x_min[3] = 0;
 	x_max[0] = 10;  x_max[1] = 10;  x_max[2] = 2.0*M_PI;  x_max[3] = 2;
 
-	u_min[0] = -0.5; u_min[1] = -M_PI/4;
+	// control input boundary
+	u_min[0] = -0.5; u_min[1] = -M_PI/4; 
 	u_max[0] = 0.5;  u_max[1] = M_PI/4;
 
+	// beacons position 
 	b1x = -7.5; b1y = 4.5;
 	b2x = 4.5; b2y = -7.5;
 
 	// Obstacles (CAL_CreateBox in the original): used for Monte Carlo / RRT collision checks
 	// and the LQG-MP clearance. The BSP edges below describe the same free-space boundary.
+	// First map representation in boxes (used by the LQG-MP baseline, Monte Carlo ground truth and RRT planner)
 	world.addBox(21.0, 1.0, 0.0, -10.0);
 	world.addBox(1.0, 21.0, -10.0, 0.0);
 	world.addBox(1.0, 21.0, 10.0, 0.0);
@@ -143,6 +155,7 @@ void initEnvironment()
 
 	world.addBox(5.0, 5.0, -3.0, -3.0);
 
+	// Second map representation in vertices and edges (used by the truncation method and boole baseline)
 	// init BSP tree
 	btree = new bspTree2d();
 	bspNode2d * root = btree->getRoot();
